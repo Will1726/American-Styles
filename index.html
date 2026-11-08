@@ -3327,6 +3327,12 @@ const crearSesionStripe = httpsCallable(functions, "crearSesionStripe");
 
 const ADMIN_EMAIL = "willduran620@gmail.com";
 
+// Configuración pública de Cloudinary (se completa al crear un preset unsigned).
+// Son identificadores públicos; NUNCA coloques aquí una API Secret.
+const CLOUDINARY_CLOUD_NAME = "PON_AQUI_TU_CLOUD_NAME";
+const CLOUDINARY_UPLOAD_PRESET = "PON_AQUI_TU_UPLOAD_PRESET";
+const CLOUDINARY_UPLOAD_URL = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`;
+
 
 /* ============================================================
    PERSISTENCIA DE SESIÓN
@@ -3370,13 +3376,9 @@ let unsubscribeCarrito = null;
 let unsubscribeFavoritos = null;
 
 let ofertasVisibles = true;
+let unsubscribeConfiguracion = null;
 
-let ultimaNotificacionCatalogo =
-    JSON.parse(
-        localStorage.getItem(
-            "americanStyle_catalogoConocido"
-        ) || "{}"
-    );
+let ultimaNotificacionCatalogo = {};
 
 
 const PREF_KEY =
@@ -3997,14 +3999,14 @@ const NUEVO_DURACION =
 
 function esNuevoActivo(p){
 
+    const inicio = Number(p.nuevoAt || p.creado || 0);
+    const transcurrido = Date.now() - inicio;
+
     return !!p.nuevo &&
-        (
-            !p.nuevoAt ||
-            Date.now() -
-            Number(p.nuevoAt)
-            <
-            NUEVO_DURACION
-        );
+        Number.isFinite(inicio) &&
+        inicio > 0 &&
+        transcurrido >= 0 &&
+        transcurrido < NUEVO_DURACION;
 
 }
 
@@ -4070,7 +4072,12 @@ async function sembrarCatalogo(){
                     "catalogo",
                     String(p.id)
                 ),
-                p
+                {
+                    ...p,
+                    stock:Number.isFinite(Number(p.stock))
+                        ? Math.max(0,Math.floor(Number(p.stock)))
+                        : DEFAULT_STOCK
+                }
             );
 
         }
@@ -4095,7 +4102,12 @@ async function sembrarCatalogo(){
                     "catalogo",
                     String(p.id)
                 ),
-                p
+                {
+                    ...p,
+                    stock:Number.isFinite(Number(p.stock))
+                        ? Math.max(0,Math.floor(Number(p.stock)))
+                        : DEFAULT_STOCK
+                }
             );
 
         }
@@ -4103,55 +4115,17 @@ async function sembrarCatalogo(){
     }
 
 
-    if(!snap.empty && localStorage.getItem("americanStyle_migracionStockV1") !== "1"){
-        for(const d of snap.docs){
-            const data = d.data();
-            if(data.stock === undefined || data.stock === null){
-                await setDoc(
-                    doc(db,"catalogo",String(d.id)),
-                    {stock:DEFAULT_STOCK},
-                    {merge:true}
-                );
-            }
+    // Migración idempotente: cada dispositivo comprueba Firestore.
+    // Nunca sobrescribe el stock que ya haya configurado el administrador.
+    for(const d of snap.docs){
+        const data = d.data();
+        if(data.stock === undefined || data.stock === null){
+            await setDoc(
+                doc(db,"catalogo",String(d.id)),
+                {stock:DEFAULT_STOCK},
+                {merge:true}
+            );
         }
-        localStorage.setItem("americanStyle_migracionStockV1","1");
-    }
-
-
-    if(
-        localStorage.getItem(
-            "americanStyle_migracionOfertasV2"
-        ) !== "1"
-    ){
-
-        for(const id of ["17","18"]){
-
-            if(ids.has(id)){
-
-                await setDoc(
-                    doc(
-                        db,
-                        "catalogo",
-                        id
-                    ),
-                    {
-                        oferta:false,
-                        descuento:0
-                    },
-                    {
-                        merge:true
-                    }
-                );
-
-            }
-
-        }
-
-        localStorage.setItem(
-            "americanStyle_migracionOfertasV2",
-            "1"
-        );
-
     }
 
 }
@@ -4706,15 +4680,6 @@ async function guardarCarrito(){
     };
 
 
-    localStorage.setItem(
-
-        `americanStyle_carrito_${usuarioActual.uid}`,
-
-        JSON.stringify(carrito)
-
-    );
-
-
     try{
 
         await setDoc(
@@ -5201,15 +5166,6 @@ async function guardarFavoritos(){
             serverTimestamp()
 
     };
-
-
-    localStorage.setItem(
-
-        `americanStyle_favoritos_${usuarioActual.uid}`,
-
-        JSON.stringify(favoritos)
-
-    );
 
 
     try{
@@ -5924,6 +5880,37 @@ e => {
    ADMIN
 ============================================================ */
 
+async function subirImagenCloudinary(file){
+
+    if(!CLOUDINARY_CLOUD_NAME || CLOUDINARY_CLOUD_NAME.startsWith("PON_AQUI") ||
+       !CLOUDINARY_UPLOAD_PRESET || CLOUDINARY_UPLOAD_PRESET.startsWith("PON_AQUI")){
+        throw new Error("Primero hay que configurar el Cloud Name y el Upload Preset de Cloudinary en el código. La opción de URL seguirá funcionando mientras tanto.");
+    }
+
+    if(!file || !file.type.startsWith("image/")){
+        throw new Error("Selecciona un archivo de imagen válido.");
+    }
+
+    if(file.size > 8 * 1024 * 1024){
+        throw new Error("La imagen supera 8 MB. Elige una más ligera.");
+    }
+
+    const form = new FormData();
+    form.append("file",file);
+    form.append("upload_preset",CLOUDINARY_UPLOAD_PRESET);
+    form.append("folder","american-style-store/products");
+
+    const response = await fetch(CLOUDINARY_UPLOAD_URL,{method:"POST",body:form});
+    const data = await response.json();
+
+    if(!response.ok || !data.secure_url){
+        throw new Error(data.error?.message || "Cloudinary rechazó la imagen.");
+    }
+
+    return data.secure_url;
+}
+
+
 function adminFormulario(){
 
     return `
@@ -5971,14 +5958,26 @@ function adminFormulario(){
         </label>
 
         <label>
-            Imagen (URL)
+            Imagen (URL, opcional)
 
             <input
                 id="adminImagen"
+                type="url"
                 placeholder="https://..."
             >
 
         </label>
+
+        <label>
+            O subir foto desde tu computadora
+            <input
+                id="adminArchivoImagen"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/avif"
+            >
+            <small id="adminImagenEstado">La foto se alojará en Cloudinary para que todos puedan verla.</small>
+        </label>
+        <img id="adminImagenPreview" alt="Vista previa del producto" style="display:none;width:110px;height:130px;object-fit:cover;border-radius:12px;margin-top:8px;">
 
         <label>
             Descuento %
@@ -6187,7 +6186,7 @@ async function mostrarAdmin(){
                                     data-admin-new="${p.id}"
                                 >
                                     ${
-                                        p.nuevo
+                                        esNuevoActivo(p)
                                             ? "Quitar NUEVO"
                                             : "Poner NUEVO"
                                     }
@@ -6232,26 +6231,40 @@ async function mostrarAdmin(){
         `;
 
 
-    $("adminToggleOfertas").onclick =
-    () => {
+    const inputFoto = $("adminArchivoImagen");
+    if(inputFoto){
+        inputFoto.onchange = () => {
+            const file = inputFoto.files?.[0];
+            const preview = $("adminImagenPreview");
+            if(!file){ preview.style.display="none"; preview.removeAttribute("src"); return; }
+            if(!file.type.startsWith("image/")){
+                inputFoto.value="";
+                return mostrarMensaje("Archivo no válido","Selecciona una imagen PNG, JPG o WEBP.");
+            }
+            if(file.size > 8 * 1024 * 1024){
+                inputFoto.value="";
+                return mostrarMensaje("Imagen demasiado grande","El límite es 8 MB.");
+            }
+            preview.src = URL.createObjectURL(file);
+            preview.style.display="block";
+            $("adminImagenEstado").textContent = file.name;
+        };
+    }
 
-        ofertasVisibles =
-            !ofertasVisibles;
 
-        localStorage.setItem(
-            "americanStyle_ofertasVisibles",
-            ofertasVisibles
-                ? "1"
-                : "0"
-        );
-
-        $("ofertas").style.display =
-            ofertasVisibles
-                ? "block"
-                : "none";
-
-        mostrarAdmin();
-
+    $("adminToggleOfertas").onclick = async () => {
+        if(!esAdmin()) return;
+        const nuevoEstado = !ofertasVisibles;
+        try{
+            await setDoc(doc(db,"configuracion","tienda"),{
+                ofertasVisibles:nuevoEstado,
+                actualizado:serverTimestamp()
+            },{merge:true});
+            mostrarToast("Sección actualizada",nuevoEstado ? "Ofertas visibles para todos." : "Ofertas ocultas para todos.");
+        }catch(error){
+            console.error(error);
+            mostrarMensaje("No se pudo actualizar","Revisa las reglas de Firestore para configuracion/tienda.");
+        }
     };
 
 
@@ -6313,11 +6326,12 @@ async function mostrarAdmin(){
             $("adminCategoria").value;
 
 
-        const imagen =
+        let imagen =
             $("adminImagen")
                 .value
-                .trim() ||
-            `https://picsum.photos/400/500?${Date.now()}`;
+                .trim();
+
+        const archivoImagen = $("adminArchivoImagen")?.files?.[0] || null;
 
 
             const descuento =
@@ -6332,10 +6346,12 @@ async function mostrarAdmin(){
                 )
             );
 
-        const stock = Math.max(0, Math.floor(Number($("adminStock").value) || 0));
+        const stockCapturado = Number($("adminStock").value);
+        const stock = Number.isFinite(stockCapturado)
+            ? Math.max(0, Math.floor(stockCapturado))
+            : 0;
 
-
-        if(!nombre || !precio){
+        if(!nombre || !Number.isFinite(precio) || precio <= 0){
 
             return mostrarMensaje(
                 "Faltan datos",
@@ -6344,6 +6360,19 @@ async function mostrarAdmin(){
 
         }
 
+
+        if(archivoImagen){
+            try{
+                imagen = await subirImagenCloudinary(archivoImagen);
+            }catch(error){
+                console.error("Error subiendo imagen:", error);
+                return mostrarMensaje("No se pudo subir la foto", error.message || "Revisa la configuración de Cloudinary.");
+            }
+        }
+
+        if(!imagen){
+            return mostrarMensaje("Falta la fotografía", "Pega una URL o selecciona una imagen de tu computadora.");
+        }
 
         const id =
             "p_" + Date.now();
@@ -6375,6 +6404,7 @@ async function mostrarAdmin(){
                     ? descuento
                     : 0,
 
+            stock,
             creado:Date.now()
 
         };
@@ -6892,10 +6922,22 @@ function revisarNovedades(arr){
         actual;
 
 
-    localStorage.setItem(
-        "americanStyle_catalogoConocido",
-        JSON.stringify(actual)
-    );
+
+}
+
+
+async function cargarConfiguracionPublica(){
+
+    const ref = doc(db,"configuracion","tienda");
+    if(unsubscribeConfiguracion) unsubscribeConfiguracion();
+    unsubscribeConfiguracion = onSnapshot(ref, snap => {
+        ofertasVisibles = snap.exists()
+            ? snap.data().ofertasVisibles !== false
+            : true;
+        const seccion = $("ofertas");
+        if(seccion) seccion.style.display = ofertasVisibles ? "block" : "none";
+        if(esAdmin() && $("modalAdmin")?.classList.contains("activo")) mostrarAdmin();
+    }, error => console.error("Error leyendo configuración pública:",error));
 
 }
 
@@ -6993,72 +7035,21 @@ async function cargarCatalogo(){
 
 async function cargarCarrito(){
 
-    if(!usuarioActual)
-        return;
-
-
-    const local =
-        JSON.parse(
-            localStorage.getItem(
-                `americanStyle_carrito_${usuarioActual.uid}`
-            ) || "[]"
-        );
-
+    if(!usuarioActual) return;
 
     try{
-
-        const d =
-            await getDoc(
-                doc(
-                    db,
-                    "carritos",
-                    usuarioActual.uid
-                )
-            );
-
-
-        if(
-            d.exists() &&
-            Array.isArray(
-                d.data().productos
-            )
-        ){
-
-            carrito =
-                d.data().productos;
-
-
-            localStorage.setItem(
-
-                `americanStyle_carrito_${usuarioActual.uid}`,
-
-                JSON.stringify(carrito)
-
-            );
-
-        }else{
-
-            carrito = local;
-
-            await guardarCarrito();
-
-        }
-
-
+        const d = await getDoc(doc(db,"carritos",usuarioActual.uid));
+        carrito = d.exists() && Array.isArray(d.data().productos)
+            ? d.data().productos
+            : [];
+        sincronizarCarritoConStock();
         actualizarCarrito();
-
-
+        if(!d.exists()) await guardarCarrito();
     }catch(e){
-
-        console.error(
-            "Error cargando carrito:",
-            e
-        );
-
-        carrito = local;
-
+        console.error("Error cargando carrito desde Firestore:",e);
+        carrito = [];
         actualizarCarrito();
-
+        mostrarMensaje("No se pudo cargar el carrito","Comprueba tu conexión e inténtalo de nuevo. No se usará almacenamiento local.");
     }
 
 }
@@ -7070,72 +7061,20 @@ async function cargarCarrito(){
 
 async function cargarFavoritos(){
 
-    if(!usuarioActual)
-        return;
-
-
-    const local =
-        JSON.parse(
-            localStorage.getItem(
-                `americanStyle_favoritos_${usuarioActual.uid}`
-            ) || "[]"
-        );
-
+    if(!usuarioActual) return;
 
     try{
-
-        const d =
-            await getDoc(
-                doc(
-                    db,
-                    "favoritos",
-                    usuarioActual.uid
-                )
-            );
-
-
-        if(
-            d.exists() &&
-            Array.isArray(
-                d.data().productos
-            )
-        ){
-
-            favoritos =
-                d.data().productos;
-
-
-            localStorage.setItem(
-
-                `americanStyle_favoritos_${usuarioActual.uid}`,
-
-                JSON.stringify(favoritos)
-
-            );
-
-        }else{
-
-            favoritos = local;
-
-            await guardarFavoritos();
-
-        }
-
-
+        const d = await getDoc(doc(db,"favoritos",usuarioActual.uid));
+        favoritos = d.exists() && Array.isArray(d.data().productos)
+            ? d.data().productos
+            : [];
         pintarFavoritos();
-
-
+        if(!d.exists()) await guardarFavoritos();
     }catch(e){
-
-        console.error(
-            "Error cargando favoritos:",
-            e
-        );
-
-        favoritos = local;
-
+        console.error("Error cargando favoritos desde Firestore:",e);
+        favoritos = [];
         pintarFavoritos();
-
+        mostrarMensaje("No se pudieron cargar los favoritos","Comprueba tu conexión e inténtalo de nuevo. No se usará almacenamiento local.");
     }
 
 }
@@ -7687,24 +7626,23 @@ document
    ARRANQUE
 ============================================================ */
 
-ofertasVisibles =
-    localStorage.getItem(
-        "americanStyle_ofertasVisibles"
-    ) !== "0";
-
-
-$("ofertas").style.display =
-    ofertasVisibles
-        ? "block"
-        : "none";
-
-
 actualizarPrefsUI();
 
 revisarResultadoStripe();
 cargarCatalogo();
+cargarConfiguracionPublica();
 
 iniciar();
+
+// Actualiza las etiquetas NUEVO aunque la página permanezca abierta.
+setInterval(() => {
+    const hayNuevosActivos = productos.some(p => p.nuevo && !esNuevoActivo(p));
+    if(hayNuevosActivos){
+        productos = productos.map(p => ({...p,nuevo:esNuevoActivo(p)}));
+        renderCatalogo();
+        if(esAdmin() && $("modalAdmin")?.classList.contains("activo")) mostrarAdmin();
+    }
+},30000);
 
 
 /* ============================================================
