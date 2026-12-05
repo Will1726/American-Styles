@@ -1911,12 +1911,140 @@ nav a:hover:after{
 }
 
 /* =========================
-   MENU LATERAL
+   MENU LATERAL / MOVIL
 ========================= */
 
-#menuLateral,
 #fondoMenu{
-    display:none
+    display:none;
+    position:fixed;
+    inset:0;
+    z-index:4500;
+    background:rgba(0,0,0,.62);
+    opacity:0;
+    transition:opacity .28s ease;
+    -webkit-tap-highlight-color:transparent
+}
+
+#fondoMenu.activo{
+    opacity:1
+}
+
+#menuLateral{
+    display:none;
+    position:fixed;
+    top:0;
+    left:0;
+    width:min(82vw,340px);
+    height:100dvh;
+    min-height:100vh;
+    padding:76px 22px 28px;
+    background:#fff;
+    color:#20242d;
+    z-index:4600;
+    overflow-y:auto;
+    overscroll-behavior:contain;
+    transform:translateX(-105%);
+    transition:transform .3s ease;
+    box-shadow:12px 0 35px rgba(0,0,0,.2)
+}
+
+#menuLateral.activo{
+    transform:translateX(0)
+}
+
+#menuLateral .cerrarX{
+    position:absolute;
+    top:17px;
+    right:20px;
+    display:grid;
+    place-items:center;
+    width:42px;
+    height:42px;
+    border-radius:12px;
+    background:#f0f3f8;
+    color:#20242d;
+    font-size:30px;
+    line-height:1;
+    cursor:pointer
+}
+
+#menuLateral .menuTitulo{
+    display:flex;
+    align-items:center;
+    gap:12px;
+    margin-bottom:30px;
+    padding-bottom:22px;
+    border-bottom:1px solid #e8ebf1
+}
+
+#menuLateral .menuTitulo i{
+    color:#0F62FE;
+    font-size:30px
+}
+
+#menuLateral .menuTitulo h2{
+    font-size:21px;
+    font-weight:800
+}
+
+#menuLateral>a{
+    display:flex;
+    align-items:center;
+    min-height:54px;
+    margin:7px 0;
+    padding:12px 15px;
+    border-radius:13px;
+    color:#303746;
+    font-size:15px;
+    font-weight:600;
+    transition:background .2s ease,color .2s ease,transform .2s ease
+}
+
+#menuLateral>a:hover,
+#menuLateral>a:focus-visible{
+    background:#edf3ff;
+    color:#0F62FE;
+    transform:translateX(3px);
+    outline:none
+}
+
+body.menuAbierto{
+    overflow:hidden
+}
+
+body.modoOscuro #menuLateral{
+    background:#181c24;
+    color:#f3f5f8
+}
+
+body.modoOscuro #menuLateral .menuTitulo{
+    border-color:#303744
+}
+
+body.modoOscuro #menuLateral .cerrarX{
+    background:#292f3b;
+    color:#fff
+}
+
+body.modoOscuro #menuLateral>a{
+    color:#e2e6ed
+}
+
+body.modoOscuro #menuLateral>a:hover,
+body.modoOscuro #menuLateral>a:focus-visible{
+    background:#252f43;
+    color:#78a7ff
+}
+
+#menuMovil{
+    -webkit-tap-highlight-color:transparent;
+    touch-action:manipulation;
+    flex-shrink:0
+}
+
+#menuMovil:focus-visible{
+    outline:3px solid rgba(15,98,254,.35);
+    outline-offset:3px
 }
 
 /* =========================
@@ -2693,7 +2821,7 @@ body.modoOscuro .notifIcon{
     American Style
 </div>
 
-<button id="menuMovil">
+<button id="menuMovil" type="button" aria-label="Abrir menú" aria-controls="menuLateral" aria-expanded="false">
     <i class="fa-solid fa-bars"></i>
 </button>
 
@@ -2781,6 +2909,59 @@ body.modoOscuro .notifIcon{
     <a href="#contacto">📞 Contacto</a>
 
 </div>
+
+<script>
+/* Menú móvil independiente de Firebase: siempre responde al toque. */
+(() => {
+    const boton = document.getElementById("menuMovil");
+    const panel = document.getElementById("menuLateral");
+    const fondo = document.getElementById("fondoMenu");
+    const cerrar = document.getElementById("cerrarMenu");
+
+    if (!boton || !panel || !fondo) return;
+
+    const abrirMenu = () => {
+        panel.style.display = "block";
+        fondo.style.display = "block";
+        document.body.classList.add("menuAbierto");
+        boton.setAttribute("aria-expanded", "true");
+        boton.setAttribute("aria-label", "Cerrar menú");
+        requestAnimationFrame(() => {
+            panel.classList.add("activo");
+            fondo.classList.add("activo");
+        });
+    };
+
+    const cerrarMenuMovil = () => {
+        panel.classList.remove("activo");
+        fondo.classList.remove("activo");
+        document.body.classList.remove("menuAbierto");
+        boton.setAttribute("aria-expanded", "false");
+        boton.setAttribute("aria-label", "Abrir menú");
+        window.setTimeout(() => {
+            if (!panel.classList.contains("activo")) panel.style.display = "none";
+            if (!fondo.classList.contains("activo")) fondo.style.display = "none";
+        }, 310);
+    };
+
+    boton.addEventListener("click", () => {
+        const abierto = boton.getAttribute("aria-expanded") === "true";
+        if (abierto) cerrarMenuMovil();
+        else abrirMenu();
+    });
+
+    cerrar?.addEventListener("click", cerrarMenuMovil);
+    fondo.addEventListener("click", cerrarMenuMovil);
+    panel.querySelectorAll("a").forEach(enlace => {
+        enlace.addEventListener("click", cerrarMenuMovil);
+    });
+    document.addEventListener("keydown", evento => {
+        if (evento.key === "Escape" && boton.getAttribute("aria-expanded") === "true") {
+            cerrarMenuMovil();
+        }
+    });
+})();
+</script>
 
 <!-- CARRITO -->
 
@@ -3504,68 +3685,6 @@ function cerrarModal(id){
     $(id)?.classList.remove("activo");
 
 }
-
-
-/* ============================================================
-   MENU MOVIL
-============================================================ */
-
-function cerrarMenu(){
-
-    document.body.classList.remove(
-        "menuAbierto"
-    );
-
-    $("menuLateral").style.display =
-        "none";
-
-    $("fondoMenu").style.display =
-        "none";
-
-    $("menuLateral")
-        .classList.remove("activo");
-
-    $("fondoMenu")
-        .classList.remove("activo");
-
-}
-
-
-$("menuMovil").onclick = () => {
-
-    $("menuLateral").style.display =
-        "block";
-
-    $("fondoMenu").style.display =
-        "block";
-
-    requestAnimationFrame(() => {
-
-        $("menuLateral")
-            .classList.add("activo");
-
-        $("fondoMenu")
-            .classList.add("activo");
-
-    });
-
-};
-
-
-$("cerrarMenu").onclick =
-    cerrarMenu;
-
-$("fondoMenu").onclick =
-    cerrarMenu;
-
-
-document
-    .querySelectorAll("#menuLateral a")
-    .forEach(a => {
-
-        a.onclick = cerrarMenu;
-
-    });
 
 
 /* ============================================================
