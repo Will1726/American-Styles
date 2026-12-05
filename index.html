@@ -3369,6 +3369,14 @@ let pedidosUsuario = [];
 
 let productos = [];
 
+let catalogoListo = false;
+let carritoListo = false;
+let favoritosListos = false;
+let colaGuardadoCarrito = Promise.resolve();
+let colaGuardadoFavoritos = Promise.resolve();
+let errorCarritoAvisado = false;
+let errorFavoritosAvisado = false;
+
 let unsubscribeCatalogo = null;
 
 let unsubscribeCarrito = null;
@@ -3426,6 +3434,24 @@ const $ = id =>
 
 const money = value =>
     Number(value || 0).toLocaleString("es-MX");
+
+const escaparHTML = value =>
+    String(value ?? "").replace(/[&<>"']/g, caracter => ({
+        "&":"&amp;",
+        "<":"&lt;",
+        ">":"&gt;",
+        '"':"&quot;",
+        "'":"&#39;"
+    })[caracter]);
+
+function urlImagenSegura(value){
+    try{
+        const url = new URL(String(value || ""), window.location.href);
+        return ["https:","http:"].includes(url.protocol) ? escaparHTML(url.href) : "";
+    }catch{
+        return "";
+    }
+}
 
 
 function esAdmin(){
@@ -4213,8 +4239,8 @@ function cardHTML(p){
     return `
     <div
         class="card"
-        data-id="${p.id}"
-        data-categoria="${p.categoria.toLowerCase()}"
+        data-id="${escaparHTML(p.id)}"
+        data-categoria="${escaparHTML(p.categoria).toLowerCase()}"
         data-nuevo="${esNuevoActivo(p)}"
         data-oferta="${p.oferta}"
         data-stock="${Number(p.stock)}"
@@ -4227,11 +4253,11 @@ function cardHTML(p){
         </div>
 
         <img
-            src="${p.imagen}"
-            alt="${p.nombre}"
+            src="${urlImagenSegura(p.imagen)}"
+            alt="${escaparHTML(p.nombre)}"
         >
 
-        <h3>${p.nombre}</h3>
+        <h3>${escaparHTML(p.nombre)}</h3>
 
         ${precioHtml}
 
@@ -4654,83 +4680,101 @@ async function guardarUsuarioFirebase(){
    CARRITO
 ============================================================ */
 
-async function guardarCarrito(){
+function guardarCarrito(){
 
-    if(!usuarioActual)
-        return;
+    if(!usuarioActual || !carritoListo)
+        return Promise.resolve(false);
 
-
+    const uid = usuarioActual.uid;
+    const productosGuardados = carrito.map(item => ({...item}));
     const datos = {
-
-        uid:usuarioActual.uid,
-
-        nombre:
-            usuarioActual.displayName ||
-            nombreUsuario(),
-
-        correo:
-            usuarioActual.email ||
-            "",
-
-        productos:carrito,
-
-        actualizado:
-            serverTimestamp()
-
+        uid,
+        nombre:usuarioActual.displayName || nombreUsuario(),
+        correo:usuarioActual.email || "",
+        productos:productosGuardados,
+        actualizado:serverTimestamp()
     };
 
-
-    try{
-
-        await setDoc(
-
-            doc(
-                db,
-                "carritos",
-                usuarioActual.uid
-            ),
-
-            datos,
-
-            {
-                merge:true
+    colaGuardadoCarrito = colaGuardadoCarrito
+        .catch(() => {})
+        .then(() => setDoc(doc(db,"carritos",uid),datos,{merge:true}))
+        .then(() => {
+            errorCarritoAvisado = false;
+            return true;
+        })
+        .catch(error => {
+            console.error("Firestore carrito:",error);
+            if(!errorCarritoAvisado){
+                errorCarritoAvisado = true;
+                mostrarMensaje(
+                    "No se pudo guardar el carrito",
+                    "Firebase rechazó el guardado. Revisa tu conexión y las reglas de Firestore."
+                );
             }
+            return false;
+        });
 
-        );
-
-    }catch(e){
-
-        console.error(
-            "Firestore carrito:",
-            e
-        );
-
-    }
+    return colaGuardadoCarrito;
 
 }
 
 
 function sincronizarCarritoConStock(){
+
+    if(!catalogoListo) return false;
+
     let cambio = false;
+
     carrito = carrito.filter(item => {
         const p = productos.find(x => String(x.id) === String(item.id));
-        const stock = Math.max(0, Math.floor(Number(p?.stock ?? item.stock ?? 0)));
-        if(!p || stock <= 0){
+
+        if(!p){
             cambio = true;
             return false;
         }
-        if(Number(item.cantidad) > stock){
+
+        const stock = Math.max(0,Math.floor(Number(p.stock) || 0));
+
+        if(stock <= 0){
+            cambio = true;
+            return false;
+        }
+
+        const cantidadActual = Math.max(1,Math.floor(Number(item.cantidad) || 1));
+
+        if(cantidadActual > stock){
             item.cantidad = stock;
             cambio = true;
+        }else{
+            item.cantidad = cantidadActual;
         }
+
+        const precio = precioActual(p);
+        if(item.nombre !== p.nombre ||
+           Number(item.precio) !== Number(precio) ||
+           Number(item.precioOriginal) !== Number(p.precio) ||
+           Number(item.descuento || 0) !== Number(p.oferta ? p.descuento : 0) ||
+           item.imagen !== p.imagen ||
+           Number(item.stock) !== stock){
+            cambio = true;
+        }
+
+        item.nombre = p.nombre;
+        item.precio = precio;
+        item.precioOriginal = p.precio;
+        item.descuento = p.oferta ? p.descuento : 0;
+        item.imagen = p.imagen;
         item.stock = stock;
-        return Number(item.cantidad) > 0;
+
+        return true;
     });
+
     return cambio;
+
 }
 
 
-function actualizarCarrito(){
+function actualizarCarrito(guardar = true){
 
     sincronizarCarritoConStock();
 
@@ -4795,14 +4839,14 @@ function actualizarCarrito(){
             <div class="itemCarrito">
 
                 <img
-                    src="${p.imagen}"
+                    src="${urlImagenSegura(p.imagen)}"
                     class="imgCarrito"
                 >
 
                 <div class="infoCarrito">
 
                     <h4>
-                        ${p.nombre}
+                        ${escaparHTML(p.nombre)}
                     </h4>
 
                     <p>
@@ -4834,7 +4878,7 @@ function actualizarCarrito(){
 
                         <button
                             data-cambio="-1"
-                            data-id="${p.id}"
+                            data-id="${escaparHTML(p.id)}"
                         >
                             −
                         </button>
@@ -4845,14 +4889,14 @@ function actualizarCarrito(){
 
                         <button
                             data-cambio="1"
-                            data-id="${p.id}"
+                            data-id="${escaparHTML(p.id)}"
                         >
                             +
                         </button>
 
                         <button
                             class="eliminar"
-                            data-eliminar="${p.id}"
+                            data-eliminar="${escaparHTML(p.id)}"
                         >
                             <i class="fa-solid fa-trash"></i>
                         </button>
@@ -4873,7 +4917,7 @@ function actualizarCarrito(){
         money(total);
 
 
-    if(usuarioActual)
+    if(usuarioActual && carritoListo && guardar)
         guardarCarrito();
 
 
@@ -4923,6 +4967,8 @@ e => {
 
 
 function cambiarCantidad(id,c){
+
+    if(!carritoListo) return;
 
     const p =
         carrito.find(
@@ -4999,6 +5045,11 @@ $("abrirCarrito").onclick = () => {
 
     }
 
+    if(!carritoListo){
+        mostrarMensaje("Cargando carrito","Espera un momento mientras recuperamos tu carrito.");
+        return;
+    }
+
     $("panelCarrito")
         .classList.add("activo");
 
@@ -5024,6 +5075,10 @@ $("vaciarCarrito").onclick = () => {
 
         return;
 
+    }
+
+    if(!carritoListo){
+        return mostrarMensaje("Cargando carrito","Espera a que terminemos de recuperar tu carrito.");
     }
 
 
@@ -5060,6 +5115,16 @@ function agregarAlCarrito(card){
 
         return;
 
+    }
+
+    if(!carritoListo){
+        mostrarMensaje("Cargando carrito","Espera un momento mientras recuperamos tu carrito.");
+        return;
+    }
+
+    if(!catalogoListo){
+        mostrarMensaje("Catálogo no disponible","No se pudo verificar el stock. Inténtalo de nuevo cuando la tienda recupere la conexión.");
+        return;
     }
 
 
@@ -5115,7 +5180,16 @@ function agregarAlCarrito(card){
 
     if(existe){
 
+        if(Number(existe.cantidad) >= stock){
+            mostrarMensaje(
+                "Stock limitado",
+                `Solo hay ${stock} unidad${stock===1?"":"es"} disponible${stock===1?"":"s"} de ${p.nombre}.`
+            );
+            return;
+        }
+
         existe.cantidad++;
+        existe.stock = stock;
 
     }else{
 
@@ -5142,58 +5216,41 @@ function agregarAlCarrito(card){
    FAVORITOS
 ============================================================ */
 
-async function guardarFavoritos(){
+function guardarFavoritos(){
 
-    if(!usuarioActual)
-        return;
+    if(!usuarioActual || !favoritosListos)
+        return Promise.resolve(false);
 
-
+    const uid = usuarioActual.uid;
+    const productosGuardados = favoritos.map(String);
     const datos = {
-
-        uid:usuarioActual.uid,
-
-        nombre:
-            usuarioActual.displayName ||
-            nombreUsuario(),
-
-        correo:
-            usuarioActual.email ||
-            "",
-
-        productos:favoritos,
-
-        actualizado:
-            serverTimestamp()
-
+        uid,
+        nombre:usuarioActual.displayName || nombreUsuario(),
+        correo:usuarioActual.email || "",
+        productos:productosGuardados,
+        actualizado:serverTimestamp()
     };
 
-
-    try{
-
-        await setDoc(
-
-            doc(
-                db,
-                "favoritos",
-                usuarioActual.uid
-            ),
-
-            datos,
-
-            {
-                merge:true
+    colaGuardadoFavoritos = colaGuardadoFavoritos
+        .catch(() => {})
+        .then(() => setDoc(doc(db,"favoritos",uid),datos,{merge:true}))
+        .then(() => {
+            errorFavoritosAvisado = false;
+            return true;
+        })
+        .catch(error => {
+            console.error("Firestore favoritos:",error);
+            if(!errorFavoritosAvisado){
+                errorFavoritosAvisado = true;
+                mostrarMensaje(
+                    "No se pudieron guardar los favoritos",
+                    "Firebase rechazó el guardado. Revisa tu conexión y las reglas de Firestore."
+                );
             }
+            return false;
+        });
 
-        );
-
-    }catch(e){
-
-        console.error(
-            "Firestore favoritos:",
-            e
-        );
-
-    }
+    return colaGuardadoFavoritos;
 
 }
 
@@ -5253,6 +5310,11 @@ async function toggleFavorito(card,boton){
 
         return;
 
+    }
+
+    if(!favoritosListos){
+        mostrarMensaje("Cargando favoritos","Espera un momento mientras recuperamos tus productos guardados.");
+        return;
     }
 
 
@@ -5321,7 +5383,12 @@ async function toggleFavorito(card,boton){
 
     pintarFavoritos();
 
-    await guardarFavoritos();
+    const guardado = await guardarFavoritos();
+    if(!guardado){
+        if(existe) favoritos.push(id);
+        else favoritos = favoritos.filter(x => String(x) !== id);
+        pintarFavoritos();
+    }
 
 }
 
@@ -5337,6 +5404,11 @@ function mostrarFavoritos(){
 
         return;
 
+    }
+
+    if(!favoritosListos){
+        mostrarMensaje("Cargando favoritos","Espera un momento mientras recuperamos tus productos guardados.");
+        return;
     }
 
 
@@ -5368,14 +5440,14 @@ function mostrarFavoritos(){
             <div class="itemFavorito">
 
                 <img
-                    src="${p.imagen}"
-                    alt="${p.nombre}"
+                    src="${urlImagenSegura(p.imagen)}"
+                    alt="${escaparHTML(p.nombre)}"
                 >
 
                 <div class="infoFavorito">
 
                     <h3>
-                        ${p.nombre}
+                        ${escaparHTML(p.nombre)}
                     </h3>
 
                     <p>
@@ -5404,14 +5476,14 @@ function mostrarFavoritos(){
 
                         <button
                             class="btnModal"
-                            data-favcart="${p.id}"
+                            data-favcart="${escaparHTML(p.id)}"
                         >
                             Agregar al carrito
                         </button>
 
                         <button
                             class="btnModal peligro"
-                            data-favremove="${p.id}"
+                            data-favremove="${escaparHTML(p.id)}"
                         >
                             Quitar
                         </button>
@@ -5485,20 +5557,17 @@ function mostrarFavoritos(){
             b.onclick =
             async () => {
 
-                favoritos =
-                    favoritos.filter(
-                        x =>
-                            String(x) !==
-                            String(
-                                b.dataset.favremove
-                            )
-                    );
+                const id = String(b.dataset.favremove);
+                const anteriores = [...favoritos];
 
+                favoritos = favoritos.filter(x => String(x) !== id);
 
-                await guardarFavoritos();
+                const guardado = await guardarFavoritos();
+                if(!guardado){
+                    favoritos = anteriores;
+                }
 
                 pintarFavoritos();
-
                 mostrarFavoritos();
 
             };
@@ -5537,6 +5606,7 @@ async function cargarPedidos(){
 
     }
 
+    const uid = usuarioActual.uid;
 
     try{
 
@@ -5550,11 +5620,13 @@ async function cargarPedidos(){
                     where(
                         "usuario",
                         "==",
-                        usuarioActual.uid
+                        uid
                     )
                 )
             );
 
+
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
 
         pedidosUsuario =
             s.docs
@@ -5572,6 +5644,8 @@ async function cargarPedidos(){
 
 
     }catch(e){
+
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
 
         console.error(
             "Error cargando pedidos:",
@@ -5636,7 +5710,7 @@ function mostrarPedidos(){
                         (p.productos || [])
                             .map(
                                 x =>
-                                    `${x.nombre} × ${x.cantidad}`
+                                    `${escaparHTML(x.nombre)} × ${Number(x.cantidad) || 0}`
                             )
                             .join(", ")
                     }
@@ -5734,11 +5808,11 @@ function mostrarCuenta(){
             <div class="cuentaDatos">
 
                 <h3>
-                    ${nombreUsuario()}
+                    ${escaparHTML(nombreUsuario())}
                 </h3>
 
                 <p>
-                    ${usuarioActual.email || ""}
+                    ${escaparHTML(usuarioActual.email || "")}
                 </p>
 
             </div>
@@ -6145,18 +6219,18 @@ async function mostrarAdmin(){
                         <div class="adminProduct">
 
                             <img
-                                src="${p.imagen}"
+                                src="${urlImagenSegura(p.imagen)}"
                             >
 
                             <div class="adminProductInfo">
 
                                 <strong>
-                                    ${p.nombre}
+                                    ${escaparHTML(p.nombre)}
                                 </strong>
 
                                 <small>
 
-                                    ${p.categoria}
+                                    ${escaparHTML(p.categoria)}
                                     •
                                     $${money(p.precio)}
 
@@ -6183,7 +6257,7 @@ async function mostrarAdmin(){
 
                                 <button
                                     class="miniBtn"
-                                    data-admin-new="${p.id}"
+                                    data-admin-new="${escaparHTML(p.id)}"
                                 >
                                     ${
                                         esNuevoActivo(p)
@@ -6194,7 +6268,7 @@ async function mostrarAdmin(){
 
                                 <button
                                     class="miniBtn"
-                                    data-admin-offer="${p.id}"
+                                    data-admin-offer="${escaparHTML(p.id)}"
                                 >
                                     ${
                                         p.oferta
@@ -6205,14 +6279,14 @@ async function mostrarAdmin(){
 
                                 <button
                                     class="miniBtn"
-                                    data-admin-stock="${p.id}"
+                                    data-admin-stock="${escaparHTML(p.id)}"
                                 >
                                     Stock
                                 </button>
 
                                 <button
                                     class="miniBtn red"
-                                    data-admin-delete="${p.id}"
+                                    data-admin-delete="${escaparHTML(p.id)}"
                                 >
                                     Eliminar
                                 </button>
@@ -6346,18 +6420,34 @@ async function mostrarAdmin(){
                 )
             );
 
-        const stockCapturado = Number($("adminStock").value);
-        const stock = Number.isFinite(stockCapturado)
-            ? Math.max(0, Math.floor(stockCapturado))
-            : 0;
+        const stockTexto = $("adminStock").value.trim();
+        const stockCapturado = Number(stockTexto);
+        const stock = stockCapturado;
 
         if(!nombre || !Number.isFinite(precio) || precio <= 0){
 
             return mostrarMensaje(
                 "Faltan datos",
-                "Escribe nombre y precio."
+                "Escribe un nombre y un precio válido mayor que cero."
             );
 
+        }
+
+        if(stockTexto === "" || !Number.isInteger(stock) || stock < 0){
+            return mostrarMensaje("Stock inválido","El stock debe ser un número entero igual o mayor que cero.");
+        }
+
+        if(ofertaOn && descuento < 1){
+            return mostrarMensaje("Descuento inválido","Una oferta debe tener un descuento entre 1% y 90%.");
+        }
+
+        if(!archivoImagen && imagen){
+            try{
+                const url = new URL(imagen);
+                if(!["https:","http:"].includes(url.protocol)) throw new Error("URL no válida");
+            }catch{
+                return mostrarMensaje("URL inválida","La imagen debe tener una dirección web válida que comience con https:// o http://.");
+            }
         }
 
 
@@ -6466,31 +6556,20 @@ async function mostrarAdmin(){
 
                 if(p){
 
-                    await setDoc(
-
-                        doc(
-                            db,
-                            "catalogo",
-                            p.id
-                        ),
-
-                        {
-                            ...p,
-
-                            nuevo:
-                                !p.nuevo,
-
-                            nuevoAt:
-                                !p.nuevo
-                                    ? Date.now()
-                                    : 0
-
-                        }
-
-                    );
-
-
-                    mostrarAdmin();
+                    try{
+                        await setDoc(
+                            doc(db,"catalogo",p.id),
+                            {
+                                ...p,
+                                nuevo:!p.nuevo,
+                                nuevoAt:!p.nuevo ? Date.now() : 0
+                            }
+                        );
+                        mostrarAdmin();
+                    }catch(error){
+                        console.error("Error actualizando etiqueta NUEVO:",error);
+                        mostrarMensaje("No se pudo actualizar","Revisa tu conexión y las reglas de Firestore.");
+                    }
 
                 }
 
@@ -6554,32 +6633,20 @@ async function mostrarAdmin(){
                     }
 
 
-                    await setDoc(
-
-                        doc(
-                            db,
-                            "catalogo",
-                            p.id
-                        ),
-
-                        {
-
-                            ...p,
-
-                            oferta:
-                                !p.oferta,
-
-                            descuento:
-                                !p.oferta
-                                    ? descuento
-                                    : 0
-
-                        }
-
-                    );
-
-
-                    mostrarAdmin();
+                    try{
+                        await setDoc(
+                            doc(db,"catalogo",p.id),
+                            {
+                                ...p,
+                                oferta:!p.oferta,
+                                descuento:!p.oferta ? descuento : 0
+                            }
+                        );
+                        mostrarAdmin();
+                    }catch(error){
+                        console.error("Error actualizando oferta:",error);
+                        mostrarMensaje("No se pudo actualizar la oferta","Revisa tu conexión y las reglas de Firestore.");
+                    }
 
                 }
 
@@ -6596,11 +6663,19 @@ async function mostrarAdmin(){
                 if(!p) return;
                 const valor = prompt(`Stock para ${p.nombre}:`, String(p.stock));
                 if(valor === null) return;
-                const stock = Math.max(0, Math.floor(Number(valor)));
-                if(!Number.isFinite(stock)) return mostrarMensaje("Stock inválido","Escribe un número entero mayor o igual a 0.");
-                await setDoc(doc(db,"catalogo",p.id),{stock},{merge:true});
-                mostrarToast(stock === 0 ? "Producto agotado" : "Stock actualizado", `${p.nombre}: ${stock} unidad${stock===1?"":"es"}`);
-                mostrarAdmin();
+                const numero = Number(valor);
+                if(valor.trim() === "" || !Number.isFinite(numero) || numero < 0 || !Number.isInteger(numero)){
+                    return mostrarMensaje("Stock inválido","Escribe un número entero mayor o igual a 0.");
+                }
+                const stock = numero;
+                try{
+                    await setDoc(doc(db,"catalogo",p.id),{stock},{merge:true});
+                    mostrarToast(stock === 0 ? "Producto agotado" : "Stock actualizado", `${p.nombre}: ${stock} unidad${stock===1?"":"es"}`);
+                    mostrarAdmin();
+                }catch(error){
+                    console.error("Error actualizando stock:",error);
+                    mostrarMensaje("No se pudo actualizar el stock","Revisa tu conexión y las reglas de Firestore.");
+                }
             };
         });
 
@@ -6631,16 +6706,13 @@ async function mostrarAdmin(){
                     )
                 ){
 
-                    await deleteDoc(
-                        doc(
-                            db,
-                            "catalogo",
-                            p.id
-                        )
-                    );
-
-
-                    mostrarAdmin();
+                    try{
+                        await deleteDoc(doc(db,"catalogo",p.id));
+                        mostrarAdmin();
+                    }catch(error){
+                        console.error("Error eliminando producto:",error);
+                        mostrarMensaje("No se pudo eliminar","Revisa tu conexión y las reglas de Firestore.");
+                    }
 
                 }
 
@@ -6971,9 +7043,10 @@ async function cargarCatalogo(){
                         snap.docs
                             .map(
                                 d =>
-                                    normalizarProducto(
-                                        d.data()
-                                    )
+                                    normalizarProducto({
+                                        ...d.data(),
+                                        id:d.id
+                                    })
                             );
 
 
@@ -6989,8 +7062,13 @@ async function cargarCatalogo(){
                                 )
                     );
 
+                    catalogoListo = true;
 
                     renderCatalogo();
+
+                    if(usuarioActual && carritoListo){
+                        actualizarCarrito();
+                    }
 
                     revisarNovedades(
                         productos
@@ -7022,6 +7100,7 @@ async function cargarCatalogo(){
                 normalizarProducto
             );
 
+        catalogoListo = false;
         renderCatalogo();
 
     }
@@ -7036,20 +7115,26 @@ async function cargarCatalogo(){
 async function cargarCarrito(){
 
     if(!usuarioActual) return;
+    const uid = usuarioActual.uid;
 
     try{
-        const d = await getDoc(doc(db,"carritos",usuarioActual.uid));
+        const d = await getDoc(doc(db,"carritos",uid));
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
+
         carrito = d.exists() && Array.isArray(d.data().productos)
             ? d.data().productos
             : [];
+        carritoListo = true;
         sincronizarCarritoConStock();
         actualizarCarrito();
         if(!d.exists()) await guardarCarrito();
     }catch(e){
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
         console.error("Error cargando carrito desde Firestore:",e);
         carrito = [];
-        actualizarCarrito();
-        mostrarMensaje("No se pudo cargar el carrito","Comprueba tu conexión e inténtalo de nuevo. No se usará almacenamiento local.");
+        carritoListo = false;
+        actualizarCarrito(false);
+        mostrarMensaje("No se pudo cargar el carrito","Comprueba tu conexión e inténtalo de nuevo. No se modificaron los datos guardados.");
     }
 
 }
@@ -7062,19 +7147,25 @@ async function cargarCarrito(){
 async function cargarFavoritos(){
 
     if(!usuarioActual) return;
+    const uid = usuarioActual.uid;
 
     try{
-        const d = await getDoc(doc(db,"favoritos",usuarioActual.uid));
+        const d = await getDoc(doc(db,"favoritos",uid));
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
+
         favoritos = d.exists() && Array.isArray(d.data().productos)
-            ? d.data().productos
+            ? d.data().productos.map(String)
             : [];
+        favoritosListos = true;
         pintarFavoritos();
         if(!d.exists()) await guardarFavoritos();
     }catch(e){
+        if(!usuarioActual || usuarioActual.uid !== uid) return;
         console.error("Error cargando favoritos desde Firestore:",e);
         favoritos = [];
+        favoritosListos = false;
         pintarFavoritos();
-        mostrarMensaje("No se pudieron cargar los favoritos","Comprueba tu conexión e inténtalo de nuevo. No se usará almacenamiento local.");
+        mostrarMensaje("No se pudieron cargar los favoritos","Comprueba tu conexión e inténtalo de nuevo. No se modificaron los datos guardados.");
     }
 
 }
@@ -7310,18 +7401,27 @@ async function validarStockAntesDePagar(){
     const faltantes=[];
     const items=[];
 
+    if(!catalogoListo || !carritoListo){
+        return {ok:false,mensaje:"La tienda todavía está cargando tus datos. Inténtalo de nuevo en unos segundos."};
+    }
+
     for(const item of carrito){
         const producto=productos.find(x=>String(x.id)===String(item.id));
         const stock=Math.max(0,Math.floor(Number(producto?.stock||0)));
+        const cantidad = Number(item.cantidad);
+        if(!Number.isInteger(cantidad) || cantidad <= 0){
+            faltantes.push(`${item.nombre} (cantidad inválida)`);
+            continue;
+        }
         if(!producto || stock<=0){
             faltantes.push(item.nombre);
             continue;
         }
-        if(Number(item.cantidad)>stock){
+        if(cantidad>stock){
             faltantes.push(`${item.nombre} (quedan ${stock})`);
             continue;
         }
-        items.push({id:String(producto.id),cantidad:Number(item.cantidad)});
+        items.push({id:String(producto.id),cantidad});
     }
 
     if(faltantes.length){
@@ -7449,6 +7549,9 @@ let timer;
 
 function slide(i){
 
+    if(!slides.length || !dots.length) return;
+    i = ((Number(i) || 0) % slides.length + slides.length) % slides.length;
+
     slides.forEach(
         x =>
             x.classList.remove(
@@ -7485,6 +7588,8 @@ function slide(i){
 function iniciar(){
 
     clearInterval(timer);
+
+    if(!slides.length || !dots.length) return;
 
     timer =
         setInterval(
@@ -7655,6 +7760,25 @@ onAuthStateChanged(
 
         usuarioActual = u;
 
+        carritoListo = false;
+        favoritosListos = false;
+
+        // Limpia la vista antes de cargar la cuenta que acaba de iniciar sesión.
+        carrito = [];
+        favoritos = [];
+        pedidosUsuario = [];
+        actualizarCarrito(false);
+        pintarFavoritos();
+
+        if(unsubscribeCarrito){
+            unsubscribeCarrito();
+            unsubscribeCarrito = null;
+        }
+        if(unsubscribeFavoritos){
+            unsubscribeFavoritos();
+            unsubscribeFavoritos = null;
+        }
+
 
         $("textoUsuario")
             .textContent =
@@ -7708,8 +7832,10 @@ onAuthStateChanged(
 
             pedidosUsuario = [];
 
+            carritoListo = false;
+            favoritosListos = false;
 
-            actualizarCarrito();
+            actualizarCarrito(false);
 
             pintarFavoritos();
 
