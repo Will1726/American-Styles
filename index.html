@@ -7022,8 +7022,6 @@ async function cargarCatalogo(){
 
     try{
 
-        await sembrarCatalogo();
-
 
         if(unsubscribeCatalogo)
             unsubscribeCatalogo();
@@ -7789,6 +7787,14 @@ onAuthStateChanged(
 
         if(u){
 
+            // Solo el administrador puede inicializar el catálogo.
+if(esAdmin()){
+    try{
+        await sembrarCatalogo();
+    }catch(error){
+        console.error("Error inicializando catálogo:",error);
+    }
+}
             /*
              * REGISTRAR / ACTUALIZAR USUARIO
              * EN FIREBASE
